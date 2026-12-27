@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NovantaraDriver</title>
+<meta name="claude:search" content="NovantaraDriver adalah simulasi aplikasi ojek online berbahasa Indonesia. Pemain masuk sebagai penumpang atau driver, memilih lokasi di peta kota kecil, melihat motor atau mobil bergerak, bisa membatalkan, lalu memberi rating bintang.">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9eef6;--card:#fff;--ink:#14213d;--mut:#5d6a85;--line:#c9d3e3;--blue:#2450e6;--yel:#ffc42e;--road:#8b97ad;--grass:#d5e9d2;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1626;--card:#1a2338;--ink:#eef2fb;--mut:#a3aec6;--line:#34415e;--blue:#6c8cff;--road:#4a5672;--grass:#1d3330}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1626;--card:#1a2338;--ink:#eef2fb;--mut:#a3aec6;--line:#34415e;--blue:#6c8cff;--road:#4a5672;--grass:#1d3330}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 "Plus Jakarta Sans",system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding:16px}
+h1{font-size:1.7rem;font-weight:800;margin:0 0 12px;border-bottom:6px solid var(--yel)}
+h2{font-size:1.15rem;margin:0 0 8px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-top:12px}
+label{display:block;margin:10px 0 4px;color:var(--mut)}
+input,select{width:100%;padding:12px;font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:10px}
+button{width:100%;margin-top:12px;padding:13px;font:800 1rem "Plus Jakarta Sans",system-ui,sans-serif;border:0;border-radius:10px;background:var(--blue);color:#fff;cursor:pointer}
+button.alt{background:none;color:var(--ink);border:2px solid var(--line)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--yel)}
+svg{width:100%;display:block;background:var(--grass);border-radius:14px}
+.stars{display:flex}
+.stars button{background:none;color:var(--line);font-size:2.4rem;padding:0}
+.stars button.on{color:var(--yel)}
+.err{color:#e0453a;margin:8px 0 0}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>NovantaraDriver</h1>
+<p style="margin:0"><small>Versi online, tanpa bot</small></p>
+<div id="map" hidden></div>
+<div id="app" class="card" aria-live="polite"></div>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script>
+/* === TEMPEL CONFIG FIREBASE KAMU DI SINI === */
+const firebaseConfig={
+  apiKey:"AIzaSyDCO8mTnbmemXmfuKbTpBk2fs5WZlxPqqg",
+  authDomain:"novantara-driver.firebaseapp.com",
+  // Samakan dengan URL di halaman Realtime Database kamu
+  databaseURL:"https://novantara-driver-default-rtdb.firebaseio.com",
+  projectId:"novantara-driver",
+  storageBucket:"novantara-driver.firebasestorage.app",
+  messagingSenderId:"232229427766",
+  appId:"1:232229427766:web:1eb37ae6cbe146e49c9697"
+};
+const P=[
+ ["Pempek Aziz","🍢",60,70],["Rumah Elvi","🏠",300,70],
+ ["Roti Bakery","🍞",60,210],["Bengkel","🔧",300,210],
+ ["Polisi","👮",60,350],["Rumah Sakit","🏥",300,350]];
+
+const $=s=>document.querySelector(s), app=$("#app"), map=$("#map");
+const safe=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+let run=0,auth,db,uid,user="",role="",oid=null,order=null,shown="",subs=[];
+
+function view(h){app.innerHTML=h}
+function on(id,fn){const b=$("#"+id);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){fail(e)}b.disabled=false}}
+function fail(e){app.insertAdjacentHTML("beforeend",`<p class="err">Gagal: ${safe(e.code||e.message)}</p>`)}
+function sub(ref,fn){ref.on("value",fn,fail);subs.push(()=>ref.off("value",fn))}
+function clear(){subs.forEach(f=>f());subs=[];run++}
+const O=id=>db.ref("orders/"+id), mine=()=>db.ref("users/"+uid+"/order");
+
+function drawMap(){
+  map.hidden=false;
+  const road="M180 40V390M30 105H330M30 245H330M30 385H330";
+  map.innerHTML=`<svg viewBox="0 0 360 410" role="img" aria-label="Peta kota">
+  <path d="${road}" stroke="var(--road)" stroke-width="30" stroke-linecap="round" fill="none"/>
+  <path d="${road}" stroke="#ffc42e" stroke-width="2" stroke-dasharray="9 9" fill="none"/>
+  ${P.map(p=>`<g text-anchor="middle" fill="var(--ink)"><text x="${p[2]}" y="${p[3]-14}" font-size="36">${p[1]}</text><text x="${p[2]}" y="${p[3]+8}" font-size="13" font-weight="800">${p[0]}</text></g>`).join("")}
+  <text id="man" font-size="26" text-anchor="middle"></text><g id="car"></g></svg>`;
+}
+
+const wheel=x=>`<circle cx="${x}" cy="0" r="7" fill="#111"/><circle cx="${x}" cy="0" r="3" fill="#ccc"/>`;
+const art={
+ motor:`<path d="M-15 0L-8-9H7L15 0" stroke="#2450e6" stroke-width="7" fill="none"/>
+  <path d="M7-9L11-19H16" stroke="#222" stroke-width="3" fill="none"/>
+  <path d="M-4-10L-2-24L11-17" stroke="#16a06a" stroke-width="7" fill="none" stroke-linecap="round"/>
+  <circle cx="0" cy="-31" r="7" fill="#f1c29b"/><path d="M-8-31A8 8 0 0 1 8-32Z" fill="#ffc42e"/>${wheel(-15)}${wheel(15)}`,
+ mobil:`<path d="M-24 0V-11L-15-13L-9-25H10L18-13L25-10V0Z" fill="#ffc42e" stroke="#14213d" stroke-width="2"/>
+  <path d="M-8-22H9L14-13H-12Z" fill="#bfe3ff"/><circle cx="4" cy="-17" r="4" fill="#f1c29b"/>${wheel(-14)}${wheel(15)}`};
+
+const door=i=>[P[i][2],i<2?105:i<4?245:385];
+function route(a,b){
+  const s=door(a),d=door(b);
+  return s[1]===d[1]?[s,d]:[s,[180,s[1]],[180,d[1]],d];
+}
+function place(pt,left){
+  $("#car").setAttribute("transform",`translate(${pt[0]} ${pt[1]}) scale(${left?-1:1} 1)`);
+}
+function drive(path,done){
+  const me=++run, seg=[];let total=0,start;
+  for(let i=1;i<path.length;i++){
+    const a=path[i-1],b=path[i],l=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    seg.push({a,b,l});total+=l;
+  }
+  let left=false;
+  function step(t){
+    if(me!==run) return;
+    start??=t;
+    let d=Math.min((t-start)*.11,total);const end=d>=total;
+    let s=seg[0];
+    for(s of seg){if(d<=s.l)break;d-=s.l}
+    const k=s.l?Math.min(d/s.l,1):1;
+    if(s.b[0]!==s.a[0]) left=s.b[0]<s.a[0];
+    place([s.a[0]+(s.b[0]-s.a[0])*k,s.a[1]+(s.b[1]-s.a[1])*k],left);
+    end?done():requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+function man(i){const m=$("#man");m.textContent=i===null?"":"🧍";if(i!==null){m.setAttribute("x",P[i][2]+32);m.setAttribute("y",door(i)[1]-8)}}
+
+
+function login(){
+  clear();map.hidden=true;
+  view(`<h2>Masuk atau daftar</h2><label for="n">Nama</label><input id="n" autocomplete="username">
+  <label for="p">Password (minimal 6)</label><input id="p" type="password" autocomplete="current-password">
+  <small>Akun baru otomatis dibuat. Jangan pakai password penting.</small><p class="err" id="e"></p><button id="go">Masuk</button>`);
+  on("go",async()=>{
+    const n=$("#n").value.trim(),p=$("#p").value,key=n.toLowerCase().replace(/[^a-z0-9]/g,"");
+    if(!key||p.length<6) return $("#e").textContent="Isi nama (huruf/angka) dan password minimal 6 karakter.";
+    const mail=key+"@novantara.app";
+    try{await auth.signInWithEmailAndPassword(mail,p)}
+    catch(x){
+      try{const c=await auth.createUserWithEmailAndPassword(mail,p);await c.user.updateProfile({displayName:n})}
+      catch(y){if(y.code==="auth/email-already-in-use")return $("#e").textContent="Password salah untuk nama ini.";throw y}
+    }
+    user=n;start();
+  });
+}
+
+async function start(){
+  uid=auth.currentUser.uid;user=user||auth.currentUser.displayName||"Pengguna";
+  const s=(await mine().get()).val();
+  if(s){role=s.role;return watch(s.id)}
+  chooseRole();
+}
+
+function chooseRole(){
+  clear();map.hidden=true;
+  view(`<h2>Halo, ${safe(user)}! Kamu siapa?</h2><button id="a">🙋 Penumpang</button><button id="b">🛵 Driver</button><button class="alt" id="out">Keluar</button>`);
+  on("a",()=>{role="penumpang";form()});
+  on("b",()=>{role="driver";form()});
+  on("out",async()=>{await auth.signOut();user="";login()});
+}
+
+const opts=sel=>P.map((p,i)=>`<option value="${i}" ${i===sel?"selected":""}>${p[1]} ${p[0]}</option>`).join("");
+const veh=`<label for="v">Kendaraan</label><select id="v"><option value="motor">Motor</option><option value="mobil">Mobil</option></select>`;
+
+function form(){
+  clear();drawMap();oid=null;order=null;shown="";
+  const d=role==="driver";
+  view(`<h2>${d?"Siap narik":"Mau ke mana?"}</h2><label for="f">${d?"Posisi kamu":"Kamu sekarang di"}</label><select id="f">${opts(d?3:0)}</select>
+  ${d?"":`<label for="t">Tujuan</label><select id="t">${opts(1)}</select>`}${veh}<p class="err" id="e"></p>
+  <button id="go">${d?"Cari orderan":"Cari driver"}</button><button class="alt" id="back">Ganti peran</button>`);
+  on("back",chooseRole);
+  on("go",async()=>{
+    const f=+$("#f").value,v=$("#v").value;
+    if(d) return list(f,v);
+    const t=+$("#t").value;
+    if(f===t) return $("#e").textContent="Tujuan harus beda dari lokasimu.";
+    const r=db.ref("orders").push();
+    await r.set({pid:uid,pname:user,f,t,v,status:"mencari",ts:firebase.database.ServerValue.TIMESTAMP});
+    await mine().set({id:r.key,role});watch(r.key);
+  });
+}
+
+function list(pos,v){
+  clear();drawMap();
+  view(`<h2>Orderan ${v}</h2><div id="l"></div><button class="alt" id="x">Berhenti</button>`);
+  on("x",form);
+  sub(db.ref("orders").orderByChild("status").equalTo("mencari"),snap=>{
+    const rows=Object.entries(snap.val()||{}).filter(([,o])=>o.v===v&&o.pid!==uid&&Date.now()-o.ts<6e5);
+    $("#l").innerHTML=rows.length?"":"<p>Belum ada penumpang. Tunggu di sini.</p>";
+    rows.forEach(([id,o])=>{
+      const b=document.createElement("button");
+      b.textContent=`Ambil ${o.pname}: ${P[o.f][0]} ke ${P[o.t][0]}`;
+      b.onclick=async()=>{
+        b.disabled=true;
+        try{
+          const res=await O(id).transaction(c=>{
+            if(!c) return c;
+            if(c.status!=="mencari") return;
+            return {...c,status:"diterima",did:uid,dname:user,dpos:pos};
+          });
+          if(!res.committed||!res.snapshot.val()) return;
+          await mine().set({id,role});watch(id);
+        }catch(e){fail(e)}
+      };
+      $("#l").append(b);
+    });
+  });
+}
+
+function watch(id){
+  clear();drawMap();oid=id;shown="";
+  sub(O(id),s=>{
+    order=s.val();
+    if(!order){mine().remove();return form()}
+    if(order.status!==shown){shown=order.status;render()}
+  });
+}
+
+async function done(){clear();await mine().remove();form()}
+async function move(from,to){
+  await O(oid).transaction(c=>{
+    if(!c) return c;
+    if(c.status!==from) return;
+    return {...c,status:to};
+  });
+}
+async function cancel(){
+  await O(oid).transaction(c=>{
+    if(!c) return c;
+    if(c.status==="selesai"||c.status==="batal") return;
+    return {...c,status:"batal",by:user};
+  });
+}
+
+function render(){
+  run++;
+  const o=order,d=role==="driver",st=o.status,other=d?o.pname:o.dname;
+  $("#man").textContent="";$("#car").innerHTML="";
+  if(st==="batal"){view(`<h2>Perjalanan dibatalkan</h2><p>Dibatalkan oleh ${safe(o.by)}.</p><button id="y">Oke</button>`);return on("y",done)}
+  if(st==="selesai") return rating(other,d?o.pid:o.did);
+  if(st!=="jalan") man(o.f);
+  if(o.did){
+    $("#car").innerHTML=art[o.v];
+    if(st==="diterima") drive(route(o.dpos,o.f),()=>{});
+    if(st==="sampai") place(door(o.f));
+    if(st==="jalan") drive(route(o.f,o.t),()=>{});
+  }
+  const title={mencari:"Menunggu driver asli menerima…",
+    diterima:d?"Jemput "+o.pname:o.dname+" menuju kamu",
+    sampai:d?"Kamu di titik jemput":o.dname+" sudah sampai",
+    jalan:"Menuju "+P[o.t][0]}[st];
+  const next=d&&{diterima:["Saya sudah sampai","sampai"],sampai:["Mulai antar","jalan"],jalan:["Selesaikan perjalanan","selesai"]}[st];
+  view(`<h2>${safe(title)}</h2><p>${P[o.f][0]} ke ${P[o.t][0]}, ${o.v}</p><p id="rt"></p>
+  ${next?`<button id="y">${next[0]}</button>`:""}<button class="alt" id="x">Batalkan</button>`);
+  if(next) on("y",()=>move(st,next[1]));
+  on("x",()=>{
+    $("#x").insertAdjacentHTML("afterend",`<button id="ya">Ya, batalkan</button>`);
+    $("#x").hidden=true;on("ya",cancel);
+  });
+  if(o.did&&!d) db.ref("ratings/"+o.did).get().then(s=>{
+    const a=Object.values(s.val()||{}),el=$("#rt");
+    if(el&&a.length) el.textContent="⭐ "+(a.reduce((x,y)=>x+y)/a.length).toFixed(1)+" dari "+a.length+" rating";
+  });
+}
+
+function rating(name,target){
+  view(`<h2>Sampai 🎉</h2><p>Berapa bintang untuk ${safe(name)}?</p><div class="stars">${[1,2,3,4,5].map(n=>`<button aria-label="${n} bintang" data-n="${n}">★</button>`).join("")}</div>
+  <button id="k" disabled>Kirim rating</button><button class="alt" id="s">Lewati</button>`);
+  let score=0;const stars=app.querySelectorAll(".stars button");
+  stars.forEach(b=>b.onclick=()=>{score=+b.dataset.n;stars.forEach(x=>x.classList.toggle("on",+x.dataset.n<=score));$("#k").disabled=false});
+  on("k",async()=>{await db.ref(`ratings/${target}/${oid}`).set(score);await done()});
+  on("s",done);
+}
+
+if(firebaseConfig.apiKey.startsWith("ISI")){
+  view("<h2>Firebase belum diisi</h2><p>Buka file ini di editor, lalu tempel config kamu di bagian firebaseConfig.</p>");
+}else{
+  firebase.initializeApp(firebaseConfig);
+  auth=firebase.auth();db=firebase.database();
+  view("<p>Memuat…</p>");
+  auth.setPersistence(firebase.auth.Auth.Persistence.SESSION).then(()=>{
+    const off=auth.onAuthStateChanged(u=>{off();u?start().catch(fail):login()});
+  }).catch(fail);
+}
+</script>
+</body>
+</html>
